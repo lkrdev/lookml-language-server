@@ -322,284 +322,82 @@ export class FormattingProvider {
     document: TextDocument,
     options: FormattingOptions,
   ): TextEdit[] {
-    // Start with basic formatting
-    const basicEdits = this.formatDocument(document, options);
     const lines = getLines(document);
-    const enhancedEdits: TextEdit[] = [];
+    const formatted = lines.slice();
+    const eol = document.getText().includes("\r\n") ? "\r\n" : "\n";
+    const indentStr =
+      options.insertSpaces === false ? "\t" : " ".repeat(options.tabSize || 2);
 
-    // Format settings
-    const tabSize = options.tabSize || 2;
-    const insertSpaces = options.insertSpaces !== false;
-    const indentStr = insertSpaces ? " ".repeat(tabSize) : "\t";
+    // Start with the structural indentation, even when the old tab size differs.
+    for (const edit of this.formatDocument(document, options)) {
+      formatted[edit.range.start.line] = edit.newText;
+    }
 
-    // Process each line
     for (let i = 0; i < lines.length; i++) {
-      const originalLine = lines[i];
-      const trimmedLine = originalLine.trim();
-      const indentLevel = this.getIndentLevel(originalLine, tabSize);
-
-      // Skip empty lines and comments
-      if (trimmedLine === "" || trimmedLine.startsWith("#")) {
+      const line = formatted[i];
+      const trimmed = line.trimStart();
+      if (!trimmed || trimmed.startsWith("#")) {
         continue;
       }
+      const indent = line.slice(0, line.length - trimmed.length);
+      const array = /^(\w+)\s*:\s*\[(.*)$/.exec(trimmed);
 
-      // Handle array formatting
-      if (trimmedLine.includes("[")) {
-        const arrayStartIndex = trimmedLine.indexOf("[");
-        const arrayEndIndex = trimmedLine.indexOf("]");
-
-        if (arrayStartIndex !== -1) {
-          // If the array is on a single line, check if it needs to be split
-          if (arrayEndIndex !== -1 && arrayEndIndex > arrayStartIndex) {
-            const beforeArray = trimmedLine
-              .substring(0, arrayStartIndex)
-              .trim();
-            const arrayContent = trimmedLine
-              .substring(arrayStartIndex + 1, arrayEndIndex)
-              .trim();
-            const afterArray = trimmedLine.substring(arrayEndIndex + 1).trim();
-
-            // Calculate the total length including indentation
-            const totalLength =
-              indentStr.repeat(indentLevel).length +
-              beforeArray.length +
-              2 + // 2 for ": " after property name
-              arrayContent.length +
-              2 + // 2 for " [" and "]"
-              afterArray.length;
-
-            // If total length exceeds 80 characters, convert to multi-line
-            if (totalLength > 80) {
-              const formattedLine =
-                indentStr.repeat(indentLevel) + beforeArray + " [";
-
-              if (formattedLine !== originalLine) {
-                enhancedEdits.push(
-                  TextEdit.replace(
-                    this.createRange(i, 0, i, originalLine.length),
-                    formattedLine,
-                  ),
-                );
-              }
-
-              // Process array elements
-              let j = i + 1;
-              let inArray = true;
-              const arrayItems = arrayContent
-                .split(",")
-                .map((item) => item.trim());
-
-              // Add each array item on its own line
-              for (let k = 0; k < arrayItems.length; k++) {
-                const arrayLine =
-                  indentStr.repeat(indentLevel + 1) +
-                  arrayItems[k] +
-                  (k < arrayItems.length - 1 ? "," : "");
-
-                if (j < lines.length) {
-                  if (arrayLine !== lines[j]) {
-                    enhancedEdits.push(
-                      TextEdit.replace(
-                        this.createRange(j, 0, j, lines[j].length),
-                        arrayLine,
-                      ),
-                    );
-                  }
-                }
-                j++;
-              }
-
-              // Add closing bracket
-              const closingLine =
-                indentStr.repeat(indentLevel) + "]" + afterArray;
-              if (j < lines.length && closingLine !== lines[j]) {
-                enhancedEdits.push(
-                  TextEdit.replace(
-                    this.createRange(j, 0, j, lines[j].length),
-                    closingLine,
-                  ),
-                );
-              }
-            } else {
-              // Keep single-line format if under 80 characters
-              const formattedArrayContent = arrayContent
-                .split(",")
-                .map((item) => item.trim())
-                .join(", ");
-
-              const formattedLine =
-                indentStr.repeat(indentLevel) +
-                beforeArray +
-                " [" +
-                formattedArrayContent +
-                "]" +
-                afterArray;
-
-              if (formattedLine !== originalLine) {
-                enhancedEdits.push(
-                  TextEdit.replace(
-                    this.createRange(i, 0, i, originalLine.length),
-                    formattedLine,
-                  ),
-                );
-              }
-            }
-          } else {
-            // Multi-line array formatting
-            const beforeArray = trimmedLine
-              .substring(0, arrayStartIndex)
-              .trim();
-            const formattedLine =
-              indentStr.repeat(indentLevel) + beforeArray + " [";
-
-            if (formattedLine !== originalLine) {
-              enhancedEdits.push(
-                TextEdit.replace(
-                  this.createRange(i, 0, i, originalLine.length),
-                  formattedLine,
-                ),
-              );
-            }
-
-            // Process array elements
-            let j = i + 1;
-            let inArray = true;
-            while (j < lines.length && inArray) {
-              const currentLine = lines[j];
-              const trimmedCurrentLine = currentLine.trim();
-
-              if (trimmedCurrentLine.includes("]")) {
-                // Found closing bracket
-                const formattedClosingLine =
-                  indentStr.repeat(indentLevel) + "]";
-                if (formattedClosingLine !== currentLine) {
-                  enhancedEdits.push(
-                    TextEdit.replace(
-                      this.createRange(j, 0, j, currentLine.length),
-                      formattedClosingLine,
-                    ),
-                  );
-                }
-                inArray = false;
-              } else if (trimmedCurrentLine) {
-                // Array element
-                const formattedArrayLine =
-                  indentStr.repeat(indentLevel + 1) + trimmedCurrentLine;
-                if (formattedArrayLine !== currentLine) {
-                  enhancedEdits.push(
-                    TextEdit.replace(
-                      this.createRange(j, 0, j, currentLine.length),
-                      formattedArrayLine,
-                    ),
-                  );
-                }
-              }
-              j++;
-            }
+      if (array) {
+        const prefix = indent + array[1] + ": [";
+        const rest = array[2];
+        if (!rest.includes("]")) {
+          // The first and last lines can also contain items or comments.
+          formatted[i] = prefix + rest;
+          while (++i < lines.length) {
+            const item = lines[i].trim();
+            if (!item) continue;
+            formatted[i] =
+              indent + (item.startsWith("]") ? "" : indentStr) + item;
+            if (!item.startsWith("#") && item.includes("]")) break;
           }
+          continue;
         }
-        continue;
-      }
 
-      // Handle property assignments
-      const colonIndex = trimmedLine.indexOf(":");
-      if (colonIndex !== -1) {
-        const name = trimmedLine.substring(0, colonIndex).trim();
-        const value = trimmedLine.substring(colonIndex + 1).trim();
-
-        // Remove any extra spaces before the colon
-        const formattedLine =
-          indentStr.repeat(indentLevel) + name + ": " + value;
-
-        if (formattedLine !== originalLine) {
-          enhancedEdits.push(
-            TextEdit.replace(
-              this.createRange(i, 0, i, originalLine.length),
-              formattedLine,
-            ),
-          );
-        }
-        continue;
-      }
-
-      // Handle SQL blocks
-      if (trimmedLine.startsWith("sql:")) {
-        const sqlContent = trimmedLine.substring(4).trim();
-        if (sqlContent.startsWith("(")) {
-          // Multi-line SQL
-          const formattedLine = indentStr.repeat(indentLevel) + "sql:";
-          if (formattedLine !== originalLine) {
-            enhancedEdits.push(
-              TextEdit.replace(
-                this.createRange(i, 0, i, originalLine.length),
-                formattedLine,
-              ),
-            );
-          }
+        // Only split simple lists. Commas inside strings are not separators.
+        const list = /^([^\[\]"'#]*)\](\s*(?:#.*)?)$/.exec(rest);
+        if (!list) continue;
+        const items = list[1].split(",").map((item) => item.trim());
+        const suffix = "]" + list[2];
+        const singleLine = prefix + items.join(", ") + suffix;
+        if (singleLine.length > 80 && items.every(Boolean)) {
+          // Replace only the source line. Later lines belong to other fields.
+          formatted[i] = [
+            prefix,
+            indent + indentStr + items.join("," + eol + indent + indentStr),
+            indent + suffix,
+          ].join(eol);
         } else {
-          // Single-line SQL
-          const formattedLine =
-            indentStr.repeat(indentLevel) + "sql: " + sqlContent;
-          if (formattedLine !== originalLine) {
-            enhancedEdits.push(
-              TextEdit.replace(
-                this.createRange(i, 0, i, originalLine.length),
-                formattedLine,
-              ),
-            );
-          }
+          formatted[i] = singleLine;
         }
         continue;
       }
 
-      // Handle closing braces
-      if (trimmedLine === "}") {
-        const formattedLine = indentStr.repeat(indentLevel) + "}";
-        if (formattedLine !== originalLine) {
-          enhancedEdits.push(
-            TextEdit.replace(
-              this.createRange(i, 0, i, originalLine.length),
-              formattedLine,
-            ),
-          );
-        }
-        continue;
-      }
-
-      // Handle opening braces
-      if (trimmedLine.endsWith("{")) {
-        const beforeBrace = trimmedLine
-          .substring(0, trimmedLine.length - 1)
-          .trim();
-        const formattedLine =
-          indentStr.repeat(indentLevel) + beforeBrace + " {";
-        if (formattedLine !== originalLine) {
-          enhancedEdits.push(
-            TextEdit.replace(
-              this.createRange(i, 0, i, originalLine.length),
-              formattedLine,
-            ),
-          );
-        }
-        continue;
+      const colonIndex = trimmed.indexOf(":");
+      if (colonIndex !== -1) {
+        const name = trimmed.substring(0, colonIndex).trim();
+        const value = trimmed.substring(colonIndex + 1).trim();
+        formatted[i] = indent + name + ": " + value;
+      } else if (trimmed.endsWith("{")) {
+        formatted[i] = indent + trimmed.slice(0, -1).trim() + " {";
       }
     }
 
-    // Combine basic edits with enhanced edits, giving priority to enhanced edits
-    const lineToEdit = new Map<number, TextEdit>();
-
-    // First add basic edits
-    for (const edit of basicEdits) {
-      const line = edit.range.start.line;
-      lineToEdit.set(line, edit);
+    const edits: TextEdit[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (formatted[i] !== lines[i]) {
+        edits.push(
+          TextEdit.replace(
+            this.createRange(i, 0, i, lines[i].length),
+            formatted[i],
+          ),
+        );
+      }
     }
-
-    // Then override with enhanced edits
-    for (const edit of enhancedEdits) {
-      const line = edit.range.start.line;
-      lineToEdit.set(line, edit);
-    }
-
-    return Array.from(lineToEdit.values());
+    return edits;
   }
 }
